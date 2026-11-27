@@ -31,7 +31,11 @@ jobs:
           - os: windows-latest
             name: windows-x86_64
           - os: macos-latest
-            name: macos-universal
+            name: macos-arm64 # Apple Silicon
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            name: macos-x86_64 # Intel
+            target: x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
     env:
       VERSION: ${{ github.event.release.tag_name || github.ref_name }}
@@ -49,16 +53,16 @@ jobs:
         if: runner.os != 'macOS'
         run: cargo build --release --locked
 
-      - name: Build (macOS universal binary)
+      - name: Build (macOS)
         if: runner.os == 'macOS'
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
-          rustup target add x86_64-apple-darwin aarch64-apple-darwin
-          cargo build --release --locked --target x86_64-apple-darwin
-          cargo build --release --locked --target aarch64-apple-darwin
+          rustup target add "$TARGET"
+          cargo build --release --locked --target "$TARGET"
           mkdir -p target/release
-          lipo -create -output "target/release/$BIN" \
-            "target/x86_64-apple-darwin/release/$BIN" \
-            "target/aarch64-apple-darwin/release/$BIN"
+          cp "target/$TARGET/release/$BIN" "target/release/$BIN"
+          file "target/release/$BIN"
 
       - name: Package
         shell: bash

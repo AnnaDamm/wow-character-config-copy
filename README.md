@@ -22,7 +22,8 @@ Ready-to-use builds for **Linux**, **Windows** and **macOS** are attached to eve
 [release](https://github.com/AnnaDamm/wow-character-config-copy/releases).
 Unpack the archive and start wow-character-config-copy (.exe on Windows).
 
-- macOS: the binary is not signed. On first start, right-click → Open, or run
+- macOS: pick macos-arm64 for Apple Silicon (M1 and newer) or macos-x86_64 for Intel Macs.
+  The binary is not signed. On first start, right-click → Open, or run
   xattr -d com.apple.quarantine wow-character-config-copy in a terminal.
 - Linux: use the **AppImage** – make it executable (chmod +x) and start it. To get a start menu
   entry (KDE Plasma, GNOME, …), run packaging/linux/install-local.sh path/to/the.AppImage from a
