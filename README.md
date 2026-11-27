@@ -117,7 +117,12 @@ World of Warcraft and Blizzard Entertainment are trademarks or registered tradem
 Create a release on GitHub (e.g. tag v0.1.0) and leave the description empty. The Release workflow then
 
 - builds the tool for Linux (AppImage + tar.gz), Windows and macOS and attaches the files to the release,
-- writes the changelog from the commits since the previous release using GitHub Models
-  (free tier; falls back to GitHub's generated release notes if that fails).
+- writes the release notes from the commits since the previous release.
 
-If you write release notes yourself, they are kept as they are.
+If you write release notes yourself, they are kept as they are. To regenerate the notes of a release,
+run the **Changelog** workflow manually (Actions → Changelog → Run workflow) with the tag.
+
+Optional: AI-written release notes via GitHub Copilot. Create a fine-grained personal access token
+with the "Copilot Requests" permission (requires a GitHub Copilot plan; the free plan has a monthly
+quota) and store it as repository secret COPILOT_PAT. Without the secret – or if Copilot fails – the
+notes are a plain list of the commit subjects.
