@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=WoW Character Config Copy
+GenericName=Copy WoW character settings
+GenericName[de]=WoW-Charaktereinstellungen kopieren
+GenericName[fr]=Copier les paramètres de personnage WoW
+Comment=Copy World of Warcraft character settings from your main to other characters
+Comment[de]=World-of-Warcraft-Charaktereinstellungen vom Main auf andere Charaktere kopieren
+Comment[fr]=Copier les paramètres de personnage World of Warcraft du principal vers d'autres personnages
+Exec=wow-character-config-copy
+Icon=wow-character-config-copy
+Terminal=false
+Categories=Game;Utility;
+Keywords=wow;warcraft;addons;settings;copy;
+StartupWMClass=wow-character-config-copy

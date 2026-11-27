@@ -24,7 +24,10 @@ Unpack the archive and start wow-character-config-copy (.exe on Windows).
 
 - macOS: the binary is not signed. On first start, right-click → Open, or run
   xattr -d com.apple.quarantine wow-character-config-copy in a terminal.
-- Linux: make sure the file is executable (chmod +x wow-character-config-copy).
+- Linux: use the **AppImage** – make it executable (chmod +x) and start it. To get a start menu
+  entry (KDE Plasma, GNOME, …), run packaging/linux/install-local.sh path/to/the.AppImage from a
+  checkout of this repository; it copies the AppImage to ~/Applications and adds the menu entry.
+  The tar.gz with the plain binary is available as well.
 
 ## Build from source
 
@@ -35,6 +38,10 @@ Requires [Rust](https://rustup.rs) (stable).
     ./target/release/wow-character-config-copy --list    # list detected characters
     ./target/release/wow-character-config-copy --reset   # discard settings and run the setup again
     ./target/release/wow-character-config-copy --check   # diagnostics: verify all AddOn files can be parsed
+
+    # Linux: build an AppImage and install it with a start menu entry
+    packaging/linux/build-appimage.sh      # -> target/wow-character-config-copy-x86_64.AppImage
+    packaging/linux/install-local.sh       # -> ~/Applications + start menu entry
 
 ## Setup
 
@@ -80,8 +87,8 @@ Before copying, the complete target folder is backed up to the user data directo
 ## Important
 
 - **Close WoW before copying.** The game keeps all settings in memory and writes them back on
-  logout/exit, which would overwrite the copied files. On Linux the tool detects a running WoW and
-  blocks copying; on Windows/macOS please make sure yourself.
+  logout/exit, which would overwrite the copied files. The tool detects a running WoW
+  (Windows, macOS and Linux incl. Wine/Proton) and blocks copying.
 - **AddOns with progress data:** some AddOns store not only settings but also progress per character
   (e.g. quest trackers). Deselect those files in the right column.
 - Characters only show up after you have logged in with them at least once.
@@ -109,7 +116,7 @@ World of Warcraft and Blizzard Entertainment are trademarks or registered tradem
 
 Create a release on GitHub (e.g. tag v0.1.0) and leave the description empty. The Release workflow then
 
-- builds the tool for Linux, Windows and macOS and attaches the archives to the release,
+- builds the tool for Linux (AppImage + tar.gz), Windows and macOS and attaches the files to the release,
 - writes the changelog from the commits since the previous release using GitHub Models
   (free tier; falls back to GitHub's generated release notes if that fails).
 

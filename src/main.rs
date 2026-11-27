@@ -59,7 +59,13 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1000.0, 640.0])
-            .with_title(t().app_title),
+            .with_title(t().app_title)
+            // Must match the .desktop file name so Plasma/GNOME show the right icon and entry.
+            .with_app_id("wow-character-config-copy")
+            .with_icon(
+                eframe::icon_data::from_png_bytes(include_bytes!("../packaging/linux/wow-character-config-copy.png"))
+                    .unwrap_or_default(),
+            ),
         ..Default::default()
     };
     eframe::run_native("wow-character-config-copy", options, Box::new(|_cc| Ok(Box::new(app::WowApp::new()))))

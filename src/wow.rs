@@ -147,19 +147,36 @@ pub fn backup_character(target: &Character, backup_dir: &Path) -> std::io::Resul
 }
 
 /// Is WoW running? The game keeps all settings in memory and writes them back
-/// on logout/exit, which would overwrite the copied files. (Linux only: scans /proc.)
+/// on logout/exit, which would overwrite the copied files.
+/// Works on Windows, macOS and Linux (including Wine/Proton).
 pub fn wow_running() -> bool {
-    let Ok(rd) = fs::read_dir("/proc") else { return false };
-    rd.flatten().any(|e| {
-        fs::read(e.path().join("cmdline"))
-            .map(|c| {
-                let s = String::from_utf8_lossy(&c).to_lowercase();
-                s.split(['\0', '/', '\\']).any(|part| {
-                    part.starts_with("wow") && part.ends_with(".exe") && !part.contains("launcher") && !part.contains("error")
-                })
-            })
-            .unwrap_or(false)
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let Ok(mut sys) = System::new() else { return false };
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().with_cmd(UpdateKind::OnlyIfNotSet).with_exe(UpdateKind::OnlyIfNotSet),
+    );
+    sys.processes().values().any(|p| {
+        let name = p.name().to_string_lossy();
+        let exe = p.exe().map(|e| e.to_string_lossy().to_string()).unwrap_or_default();
+        let cmd0 = p.cmd().first().map(|c| c.to_string_lossy().to_string()).unwrap_or_default();
+        [name.as_ref(), exe.as_str(), cmd0.as_str()].iter().any(|s| is_wow_executable(s))
     })
+}
+
+/// Checks the file name (last path component, "/" or "\" separated) of a process:
+///   Windows / Wine: Wow.exe, WowClassic.exe, WowT.exe, …
+///   macOS:          "World of Warcraft", "World of Warcraft Classic", …
+/// Launchers, Battle.net and the crash reporter are ignored.
+pub fn is_wow_executable(path: &str) -> bool {
+    let base = path.rsplit(['/', '\\']).next().unwrap_or("").trim().to_lowercase();
+    if base.contains("launcher") || base.contains("error") || base.contains("battle.net") {
+        return false;
+    }
+    let windows = base.starts_with("wow") && base.ends_with(".exe");
+    let mac = base == "world of warcraft" || (base.starts_with("world of warcraft ") && !base.ends_with(".app"));
+    windows || mac
 }
 
 /// Common install locations, offered as suggestions during setup.
@@ -203,6 +220,22 @@ mod tests {
         let p = std::env::temp_dir().join(format!("wcc-test-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&p);
         p
+    }
+
+    #[rstest::rstest]
+    #[case::windows_plain("Wow.exe", true)]
+    #[case::windows_path("C:\\Program Files (x86)\\World of Warcraft\\_retail_\\Wow.exe", true)]
+    #[case::wine_classic("Z:\\games\\World of Warcraft\\_classic_\\WowClassic.exe", true)]
+    #[case::macos_app("/Applications/World of Warcraft/_retail_/World of Warcraft.app/Contents/MacOS/World of Warcraft", true)]
+    #[case::macos_classic("World of Warcraft Classic", true)]
+    #[case::launcher_windows("World of Warcraft Launcher.exe", false)]
+    #[case::launcher_macos("/Applications/World of Warcraft/World of Warcraft Launcher.app/Contents/MacOS/World of Warcraft Launcher", false)]
+    #[case::battle_net("Battle.net.exe", false)]
+    #[case::crash_reporter("BlizzardError.exe", false)]
+    #[case::wine_loader("/usr/bin/wine64-preloader", false)]
+    #[case::other("firefox", false)]
+    fn detects_wow_processes(#[case] path: &str, #[case] expected: bool) {
+        assert_eq!(is_wow_executable(path), expected);
     }
 
     #[test]

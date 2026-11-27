@@ -354,11 +354,13 @@ mod tests {
         }
     }
 
-    #[test]
-    fn locale_parsing() {
-        assert_eq!(Lang::from_code("de_DE.UTF-8"), Some(Lang::De));
-        assert_eq!(Lang::from_code("fr-CA"), Some(Lang::Fr));
-        assert_eq!(Lang::from_code("en-US"), Some(Lang::En));
-        assert_eq!(Lang::from_code("es-ES"), None);
+    #[rstest::rstest]
+    #[case::posix("de_DE.UTF-8", Some(Lang::De))]
+    #[case::bcp47_region("fr-CA", Some(Lang::Fr))]
+    #[case::english("en-US", Some(Lang::En))]
+    #[case::bare("de", Some(Lang::De))]
+    #[case::unsupported("es-ES", None)]
+    fn locale_parsing(#[case] code: &str, #[case] expected: Option<Lang>) {
+        assert_eq!(Lang::from_code(code), expected);
     }
 }

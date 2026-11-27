@@ -17,4 +17,8 @@ eframe = { version = "0.37.0", default-features = false, features = ["default_fo
 rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal", "pollster"] }
 serde = { version = "1.0.229", features = ["derive"] }
 sys-locale = "0.3.2"
+sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
 toml = "1.2.3"
+
+[dev-dependencies]
+rstest = "0.29.0"

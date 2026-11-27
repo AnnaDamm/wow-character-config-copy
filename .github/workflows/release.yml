@@ -31,7 +31,7 @@ jobs:
             name: macos-universal
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
@@ -69,20 +69,26 @@ jobs:
             tar czf "$DIR.tar.gz" "$DIR"
             echo "ASSET=$DIR.tar.gz" >> "$GITHUB_ENV"
           fi
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            packaging/linux/build-appimage.sh "target/release/$BIN" "$BIN-$VERSION-x86_64.AppImage"
+            echo "ASSET2=$BIN-$VERSION-x86_64.AppImage" >> "$GITHUB_ENV"
+          fi
 
       - name: Upload to release
         if: github.event_name == 'release'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.event.release.tag_name }}" "$ASSET" --clobber
+        run: gh release upload "${{ github.event.release.tag_name }}" "$ASSET" ${ASSET2:+"$ASSET2"} --clobber
 
       - name: Keep as workflow artifact
         if: github.event_name != 'release'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: ${{ matrix.name }}
-          path: ${{ env.ASSET }}
+          path: |
+            ${{ env.ASSET }}
+            ${{ env.ASSET2 }}
 
   changelog:
     # Only fills in empty release notes, so hand-written notes are never overwritten.
@@ -92,7 +98,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ github.event.release.tag_name }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
