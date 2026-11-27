@@ -1,0 +1,20 @@
+[package]
+name = "wow-character-config-copy"
+version = "0.1.0"
+edition = "2024"
+authors = ["Anna Damm"]
+license = "MIT"
+repository = "https://github.com/AnnaDamm/wow-character-config-copy"
+description = "Copy World of Warcraft character settings (AddOns, chat, interface, Edit Mode …) from your main to other characters"
+readme = "README.md"
+keywords = ["wow", "world-of-warcraft", "addons", "gui"]
+categories = ["games"]
+
+[dependencies]
+chrono = "0.4.45"
+dirs = "7.0.0"
+eframe = { version = "0.37.0", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "accesskit"] }
+rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal", "pollster"] }
+serde = { version = "1.0.229", features = ["derive"] }
+sys-locale = "0.3.2"
+toml = "1.2.3"

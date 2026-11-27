@@ -1,0 +1,5 @@
+/target
+# Lokale Einstellungen (falls jemand eine Config ins Projekt legt) – nie committen
+config.toml
+*.local.toml
+.env
