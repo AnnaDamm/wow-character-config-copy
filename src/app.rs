@@ -81,19 +81,19 @@ impl ChooseState {
 
     /// Saves the current selection into the active profile.
     fn autosave(&mut self) {
-        let p = sel::to_profile(&self.tree, &self.leaves);
+        let mut p = self.store.active_profile();
+        sel::update_profile(&mut p, &self.tree, &self.leaves);
         self.store.profiles.insert(self.store.active.clone(), p);
         let _ = self.store.save();
     }
 }
 
-fn node_matches(n: &Node, filter: &str) -> bool {
-    n.label.to_lowercase().contains(filter) || n.children.iter().any(|c| node_matches(c, filter))
-}
-
 /// Renders one tree node with a (tri-state) checkbox. Returns true if something changed.
-fn render_node(ui: &mut egui::Ui, n: &Node, leaves: &mut Leaves, filter: &str) -> bool {
-    if !filter.is_empty() && !node_matches(n, filter) {
+/// With a filter, a node is shown if it, an ancestor (ancestor_matched) or a descendant matches;
+/// toggling a parent then only affects the visible leaves.
+fn render_node(ui: &mut egui::Ui, n: &Node, leaves: &mut Leaves, filter: &str, ancestor_matched: bool) -> bool {
+    let matched = filter.is_empty() || ancestor_matched || n.label.to_lowercase().contains(filter);
+    if !matched && !sel::node_matches(n, filter) {
         return false;
     }
     let mut changed = false;
@@ -118,13 +118,13 @@ fn render_node(ui: &mut egui::Ui, n: &Node, leaves: &mut Leaves, filter: &str) -
             let r = ui.add(egui::Checkbox::new(&mut v, &n.label).indeterminate(any && !all));
             let r = match &n.hint { Some(h) => r.on_hover_text(h), None => r };
             if r.changed() {
-                sel::set_all(n, leaves, v);
+                sel::set_all_visible(n, leaves, v, filter, ancestor_matched);
                 changed = true;
             }
         })
         .body(|ui| {
             for c in &n.children {
-                changed |= render_node(ui, c, leaves, filter);
+                changed |= render_node(ui, c, leaves, filter, matched && !filter.is_empty());
             }
         });
     changed
@@ -134,7 +134,8 @@ impl WowApp {
     pub fn new() -> Self {
         let screen = match Config::load() {
             Some(cfg) => Screen::Main(MainState::new(cfg)),
-            None => Screen::Setup(SetupState::new(None)),
+            // Not (fully) set up or WoW folder not reachable: start the setup with what we know.
+            None => Screen::Setup(SetupState::new(Config::load_raw(), false)),
         };
         Self { screen, title: t().app_title }
     }
@@ -158,7 +159,8 @@ fn normalize_install_dir(p: PathBuf) -> PathBuf {
 }
 
 impl SetupState {
-    fn new(existing: Option<Config>) -> Self {
+    /// can_cancel: opened from the main screen with a valid config (shows "Cancel").
+    fn new(existing: Option<Config>, can_cancel: bool) -> Self {
         let suggestions = wow::guess_install_dirs();
         let install_input = existing
             .as_ref()
@@ -168,7 +170,7 @@ impl SetupState {
             .unwrap_or_default();
         let mut s = SetupState {
             lang: existing.as_ref().and_then(|c| c.language.as_deref()).and_then(Lang::from_code),
-            previous: existing.clone(),
+            previous: if can_cancel { existing.clone() } else { None },
             install_input,
             last_scanned: String::from("\u{0}"),
             suggestions,
@@ -429,7 +431,13 @@ impl MainState {
         let Some(ch) = &self.choose else { return };
         let source = self.chars[self.source_idx].clone();
         let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S").to_string();
-        let bdir = backup_root().join(&stamp).join(&self.cfg.account);
+        let bdir = match wow::new_backup_dir(&backup_root(), &stamp) {
+            Ok(d) => d.join(&self.cfg.account),
+            Err(e) => {
+                self.log.push(f(tx.log_backup_failed, &[("char", &"–"), ("error", &e)]));
+                return;
+            }
+        };
         let mut log = vec![f(tx.log_header, &[("stamp", &stamp), ("source", &source.display())])];
         for i in self.selected_targets() {
             let target = self.chars[i].clone();
@@ -439,6 +447,7 @@ impl MainState {
                 continue;
             }
             let (ops, errs) = sel::plan(&ch.tree, &ch.leaves, &source, &target, ch.replace);
+            let mut failed = errs.len();
             for (file, e) in errs {
                 log.push(f(tx.log_merge_err, &[("char", &name), ("file", &file), ("error", &e)]));
             }
@@ -446,10 +455,17 @@ impl MainState {
             for op in &ops {
                 match op.execute() {
                     Ok(()) => n += 1,
-                    Err(e) => log.push(f(tx.log_copy_err, &[("char", &name), ("error", &e)])),
+                    Err(e) => {
+                        failed += 1;
+                        log.push(f(tx.log_copy_err, &[("char", &name), ("error", &e)]));
+                    }
                 }
             }
-            log.push(f(tx.log_ok, &[("char", &name), ("n", &n)]));
+            if failed == 0 {
+                log.push(f(tx.log_ok, &[("char", &name), ("n", &n)]));
+            } else {
+                log.push(f(tx.log_partial, &[("char", &name), ("n", &n), ("failed", &failed)]));
+            }
         }
         log.push(f(tx.log_backup_dir, &[("path", &bdir.display())]));
         self.log.extend(log);
@@ -588,7 +604,11 @@ impl MainState {
             ui.separator();
             ui.add(egui::TextEdit::singleline(&mut ch.new_name).hint_text(tx.profile_name_hint).desired_width(140.0));
             let name = ch.new_name.trim().to_string();
-            if ui.add_enabled(!name.is_empty(), egui::Button::new(tx.save_as)).clicked() {
+            let can_save = !name.is_empty() && !ch.store.profiles.contains_key(&name);
+            if ui.add_enabled(can_save, egui::Button::new(tx.save_as)).clicked() {
+                // The new profile starts as a copy of the current one (incl. entries of other mains).
+                let base = ch.store.active_profile();
+                ch.store.profiles.insert(name.clone(), base);
                 ch.store.active = name;
                 ch.new_name.clear();
                 ch.autosave();
@@ -600,17 +620,16 @@ impl MainState {
         ui.small(tx.profile_autosave);
         ui.add_space(4.0);
 
-        // Filter + all/none
+        // Filter + all/none (with a filter: only the visible entries)
         let mut changed = false;
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(&mut ch.filter).hint_text(tx.filter_hint).desired_width(200.0));
-            if ui.small_button(tx.all).clicked() {
-                ch.tree.iter().for_each(|n| sel::set_all(n, &mut ch.leaves, true));
-                changed = true;
-            }
-            if ui.small_button(tx.none).clicked() {
-                ch.tree.iter().for_each(|n| sel::set_all(n, &mut ch.leaves, false));
-                changed = true;
+            let filter = ch.filter.trim().to_lowercase();
+            for (label, v) in [(tx.all, true), (tx.none, false)] {
+                if ui.small_button(label).clicked() {
+                    ch.tree.iter().for_each(|n| sel::set_all_visible(n, &mut ch.leaves, v, &filter, false));
+                    changed = true;
+                }
             }
         });
 
@@ -618,7 +637,7 @@ impl MainState {
         let h = ui.available_height() - 150.0;
         egui::ScrollArea::vertical().id_salt("tree").max_height(h.max(120.0)).auto_shrink([false, true]).show(ui, |ui| {
             for n in &ch.tree {
-                changed |= render_node(ui, n, &mut ch.leaves, &filter);
+                changed |= render_node(ui, n, &mut ch.leaves, &filter, false);
             }
         });
         if changed {
@@ -670,7 +689,7 @@ impl eframe::App for WowApp {
                     Screen::Main(MainState::new(cfg))
                 }),
             },
-            Screen::Main(m) => m.ui(ui).then(|| Screen::Setup(SetupState::new(Some(m.cfg.clone())))),
+            Screen::Main(m) => m.ui(ui).then(|| Screen::Setup(SetupState::new(Some(m.cfg.clone()), true))),
         };
         if let Some(n) = next {
             self.screen = n;

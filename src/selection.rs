@@ -133,6 +133,29 @@ pub fn agg(n: &Node, leaves: &Leaves) -> (bool, bool) {
     (all, any)
 }
 
+/// Visibility under a filter: a node is shown if it, an ancestor or a descendant matches.
+pub fn node_matches(n: &Node, filter: &str) -> bool {
+    n.label.to_lowercase().contains(filter) || n.children.iter().any(|c| node_matches(c, filter))
+}
+
+/// Like set_all, but only for leaves that are visible under the filter
+/// (ancestor_matched: an ancestor's label matched, so the whole subtree is visible).
+pub fn set_all_visible(n: &Node, leaves: &mut Leaves, v: bool, filter: &str, ancestor_matched: bool) {
+    if filter.is_empty() {
+        return set_all(n, leaves, v);
+    }
+    let matched = ancestor_matched || n.label.to_lowercase().contains(filter);
+    if !matched && !node_matches(n, filter) {
+        return;
+    }
+    if n.is_leaf() {
+        leaves.insert(n.id.clone(), v);
+    }
+    for c in &n.children {
+        set_all_visible(c, leaves, v, filter, matched);
+    }
+}
+
 pub fn set_all(n: &Node, leaves: &mut Leaves, v: bool) {
     if n.is_leaf() {
         leaves.insert(n.id.clone(), v);
@@ -142,18 +165,24 @@ pub fn set_all(n: &Node, leaves: &mut Leaves, v: bool) {
     }
 }
 
-pub fn to_profile(tree: &[Node], leaves: &Leaves) -> Profile {
+/// Stores the current selection in a profile. Entries for nodes that are not in this tree
+/// (e.g. AddOns the current main does not have) are kept. Parents are stored only when all
+/// their leaves agree; mixed parents are removed, so new children fall back to their defaults.
+pub fn update_profile(profile: &mut Profile, tree: &[Node], leaves: &Leaves) {
     fn walk(n: &Node, leaves: &Leaves, out: &mut Profile) {
-        out.insert(n.id.clone(), agg(n, leaves).0);
+        let (all, any) = agg(n, leaves);
+        if n.is_leaf() || all || !any {
+            out.insert(n.id.clone(), all);
+        } else {
+            out.remove(&n.id);
+        }
         for c in &n.children {
             walk(c, leaves, out);
         }
     }
-    let mut out = Profile::new();
     for n in tree {
-        walk(n, leaves, &mut out);
+        walk(n, leaves, profile);
     }
-    out
 }
 
 pub fn count(tree: &[Node], leaves: &Leaves) -> (usize, usize) {
@@ -188,7 +217,15 @@ fn profiles_path() -> PathBuf {
 
 impl ProfileStore {
     pub fn load() -> ProfileStore {
-        let mut s: ProfileStore = fs::read_to_string(profiles_path()).ok().and_then(|t| toml::from_str(&t).ok()).unwrap_or_default();
+        let path = profiles_path();
+        let mut s: ProfileStore = match fs::read_to_string(&path) {
+            Ok(t) => toml::from_str(&t).unwrap_or_else(|_| {
+                // Keep a broken file instead of silently overwriting it on the next save.
+                crate::config::set_aside_corrupt(&path);
+                ProfileStore::default()
+            }),
+            Err(_) => ProfileStore::default(),
+        };
         s.profiles.entry(DEFAULT_PROFILE.to_string()).or_default();
         if !s.profiles.contains_key(&s.active) {
             s.active = DEFAULT_PROFILE.to_string();
@@ -201,7 +238,8 @@ impl ProfileStore {
         if let Some(d) = path.parent() {
             fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }
-        fs::write(path, toml::to_string_pretty(self).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+        let text = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
+        crate::wow::write_atomic(&path, text.as_bytes()).map_err(|e| e.to_string())
     }
 
     pub fn active_profile(&self) -> Profile {
@@ -216,15 +254,9 @@ pub enum Op {
 
 impl Op {
     pub fn execute(&self) -> std::io::Result<()> {
-        let dst = match self {
-            Op::Copy { dst, .. } | Op::Write { dst, .. } => dst,
-        };
-        if let Some(d) = dst.parent() {
-            fs::create_dir_all(d)?;
-        }
         match self {
-            Op::Copy { src, dst } => fs::copy(src, dst).map(|_| ()),
-            Op::Write { dst, content } => fs::write(dst, content),
+            Op::Copy { src, dst } => crate::wow::write_atomic(dst, &fs::read(src)?),
+            Op::Write { dst, content } => crate::wow::write_atomic(dst, content.as_bytes()),
         }
     }
 }
@@ -248,10 +280,12 @@ fn merge_cvars(src: &str, tgt: &str, names: &HashSet<&str>) -> String {
             _ => out.push(l.to_string()),
         }
     }
-    for n in names {
-        if !done.contains(*n) {
-            if let Some(l) = src_lines.get(n) {
-                out.push(l.to_string());
+    // CVars the target does not have yet: append in the source's order
+    for l in src.lines() {
+        if let Some(n) = cvar_name(l) {
+            if names.contains(n) && !done.contains(n) {
+                out.push(l.trim_end().to_string());
+                done.insert(n.to_string());
             }
         }
     }
@@ -278,11 +312,12 @@ pub fn plan(tree: &[Node], leaves: &Leaves, source: &Character, target: &Charact
             } else {
                 (source.path.join(&file.part), target.path.join(&file.part))
             };
-            if all || file.is_leaf() {
+            // Whole-file copy: files without inner structure, or "replace" with everything selected.
+            // In merge mode structured files are always merged, so the target's own entries survive.
+            if file.is_leaf() || (all && replace) || (!dst.exists() && all) {
                 ops.push(Op::Copy { src, dst });
                 continue;
             }
-            // Partial selection: merge into the target's file.
             let merged = (|| -> Result<String, String> {
                 let s = fs::read_to_string(&src).map_err(|e| e.to_string())?;
                 let tg = if replace { String::new() } else { read_or_empty(&dst)? };
@@ -291,7 +326,7 @@ pub fn plan(tree: &[Node], leaves: &Leaves, source: &Character, target: &Charact
                     for v in &file.children {
                         let (va, vy) = agg(v, leaves);
                         if va {
-                            sel.insert(v.part.clone(), VarSel::Full);
+                            sel.insert(v.part.clone(), if replace { VarSel::Full } else { VarSel::AllKeys });
                         } else if vy {
                             let keys = v.children.iter().filter(|k| leaves.get(&k.id).copied().unwrap_or(false)).map(|k| k.part.clone()).collect();
                             sel.insert(v.part.clone(), VarSel::Keys(keys));
@@ -334,8 +369,8 @@ mod tests {
         fs::write(a.join("macros-cache.txt"), "m").unwrap();
         fs::write(a.join("SavedVariables/Foo.lua"), "FooDB = {\n[\"x\"] = 1,\n[\"y\"] = 2,\n}\n").unwrap();
         fs::write(b.join("SavedVariables/Foo.lua"), "FooDB = {\n[\"x\"] = 0,\n[\"z\"] = 3,\n}\n").unwrap();
-        let src = Character { realm: "1".into(), folder: "Erika-Muster".into(), path: a.clone() };
-        let dst = Character { realm: "1".into(), folder: "Max-Muster".into(), path: b.clone() };
+        let src = Character::new("1", "Erika-Muster", a.clone());
+        let dst = Character::new("1", "Max-Muster", b.clone());
 
         let tree = build_tree(&src);
         let mut leaves = resolve(&tree, &Profile::new());
@@ -349,8 +384,11 @@ mod tests {
         leaves.insert(format!("sv{SEP}Foo.lua{SEP}FooDB{SEP}[\"x\"]"), true);
 
         // profile round trip
-        let prof = to_profile(&tree, &leaves);
+        let mut prof = Profile::new();
+        prof.insert("sv\tOther.lua".into(), false); // entry of another main: must survive
+        update_profile(&mut prof, &tree, &leaves);
         assert_eq!(resolve(&tree, &prof), leaves);
+        assert_eq!(prof.get("sv\tOther.lua"), Some(&false));
 
         // replace mode: only the selected parts remain
         let (rops, _) = plan(&tree, &leaves, &src, &dst, true);
@@ -372,6 +410,54 @@ mod tests {
         assert!(e.iter().any(|e| e.label == "z" && e.raw == "3"));
         assert!(!e.iter().any(|e| e.label == "y"));
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn merge_mode_keeps_target_only_data_when_all_selected() {
+        let root = tmp("mergeall");
+        let a = root.join("1/A");
+        let b = root.join("1/B");
+        fs::create_dir_all(a.join("SavedVariables")).unwrap();
+        fs::create_dir_all(b.join("SavedVariables")).unwrap();
+        fs::write(a.join("config-cache.wtf"), "SET a \"1\"\n").unwrap();
+        fs::write(b.join("config-cache.wtf"), "SET a \"0\"\nSET c \"9\"\n").unwrap();
+        fs::write(a.join("SavedVariables/Foo.lua"), "FooDB = {\n[\"x\"] = 1,\n}\n").unwrap();
+        fs::write(b.join("SavedVariables/Foo.lua"), "FooDB = {\n[\"z\"] = 3,\n}\n").unwrap();
+        let (src, dst) = (Character::new("1", "A", a), Character::new("1", "B", b.clone()));
+        let tree = build_tree(&src);
+        let mut leaves = resolve(&tree, &Profile::new());
+        for n in &tree { set_all(n, &mut leaves, true); }
+
+        let (ops, errs) = plan(&tree, &leaves, &src, &dst, false);
+        assert!(errs.is_empty());
+        for op in &ops { op.execute().unwrap(); }
+        let cfg = fs::read_to_string(b.join("config-cache.wtf")).unwrap();
+        assert!(cfg.contains("SET a \"1\"") && cfg.contains("SET c \"9\""), "{cfg}");
+        let foo = fs::read_to_string(b.join("SavedVariables/Foo.lua")).unwrap();
+        assert!(foo.contains("[\"x\"] = 1") && foo.contains("[\"z\"] = 3"), "{foo}");
+
+        // replace mode with everything selected: exact copy of the source
+        let (ops, _) = plan(&tree, &leaves, &src, &dst, true);
+        for op in &ops { op.execute().unwrap(); }
+        assert_eq!(fs::read_to_string(b.join("config-cache.wtf")).unwrap(), "SET a \"1\"\n");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn filter_toggles_only_visible_leaves() {
+        let mut root = Node::new("", "sv", "AddOns");
+        let mut db = Node::new("sv", "DB", "DB");
+        db.children.push(Node::new(&db.id, "scale", "scale"));
+        db.children.push(Node::new(&db.id, "pos", "pos"));
+        root.children.push(db);
+        let mut leaves = resolve(&[root.clone()], &Profile::new());
+        set_all(&root, &mut leaves, false);
+        set_all_visible(&root, &mut leaves, true, "scale", false);
+        assert_eq!(leaves[&format!("sv{SEP}DB{SEP}scale")], true);
+        assert_eq!(leaves[&format!("sv{SEP}DB{SEP}pos")], false);
+        // matching a parent label selects its whole subtree
+        set_all_visible(&root, &mut leaves, true, "db", false);
+        assert_eq!(leaves[&format!("sv{SEP}DB{SEP}pos")], true);
     }
 
     #[test]

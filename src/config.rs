@@ -24,6 +24,14 @@ pub fn config_path() -> PathBuf {
         .join("config.toml")
 }
 
+/// Renames an unreadable settings file to <name>.corrupt-<timestamp> so it is not lost
+/// when the program saves new settings.
+pub fn set_aside_corrupt(path: &std::path::Path) {
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let _ = std::fs::rename(path, path.with_file_name(format!("{name}.corrupt-{stamp}")));
+}
+
 pub fn backup_root() -> PathBuf {
     dirs::data_dir()
         .unwrap_or_else(|| PathBuf::from("."))
@@ -34,8 +42,15 @@ pub fn backup_root() -> PathBuf {
 impl Config {
     /// Reads the config file without validating the paths.
     pub fn load_raw() -> Option<Config> {
-        let text = std::fs::read_to_string(config_path()).ok()?;
-        toml::from_str(&text).ok()
+        let path = config_path();
+        let text = std::fs::read_to_string(&path).ok()?;
+        match toml::from_str(&text) {
+            Ok(c) => Some(c),
+            Err(_) => {
+                set_aside_corrupt(&path);
+                None
+            }
+        }
     }
 
     /// Reads the config file; None if the configured account folder no longer exists.
@@ -49,7 +64,7 @@ impl Config {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
         let text = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(&path, text).map_err(|e| e.to_string())
+        crate::wow::write_atomic(&path, text.as_bytes()).map_err(|e| e.to_string())
     }
 
     pub fn flavor_dir(&self) -> PathBuf {

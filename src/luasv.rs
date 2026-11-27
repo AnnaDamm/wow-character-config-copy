@@ -60,9 +60,14 @@ impl<'a> P<'a> {
                 self.i += 1;
             }
             if self.b[self.i..].starts_with(b"--") {
-                if self.b[self.i + 2..].starts_with(b"[[") {
-                    match self.s[self.i..].find("]]") {
-                        Some(p) => self.i += p + 2,
+                // Long comment --[[ … ]] / --[==[ … ]==]
+                let rest = &self.b[self.i + 2..];
+                let eqs = rest.iter().skip(1).take_while(|c| **c == b'=').count();
+                if rest.first() == Some(&b'[') && rest.get(1 + eqs) == Some(&b'[') {
+                    let close = format!("]{}]", "=".repeat(eqs));
+                    let start = self.i + 2 + eqs + 2;
+                    match self.s[start..].find(&close) {
+                        Some(p) => self.i = start + p + close.len(),
                         None => self.i = self.b.len(),
                     }
                 } else {
@@ -121,7 +126,7 @@ impl<'a> P<'a> {
             Some(b'"') | Some(b'\'') => self.string().map(|_| None),
             Some(_) => {
                 let st = self.i;
-                while self.i < self.b.len() && (self.b[self.i].is_ascii_alphanumeric() || b".-+_".contains(&self.b[self.i])) {
+                while self.i < self.b.len() && (self.b[self.i].is_ascii_alphanumeric() || b".-+_#()".contains(&self.b[self.i])) {
                     self.i += 1;
                 }
                 if st == self.i { self.err("unexpected character") } else { Ok(None) }
@@ -155,7 +160,12 @@ impl<'a> P<'a> {
                     self.skip();
                     let vs = self.i;
                     self.value()?;
-                    out.push(Entry { key: format!("[{key_text}]"), label: unquote(&key_text), raw: self.s[vs..self.i].to_string() });
+                    let raw = self.s[vs..self.i].to_string();
+                    let key = format!("[{}]", normalize_key(&key_text));
+                    // Lua: positional entries win over an explicit key with the same index.
+                    if !out.iter().any(|e: &Entry| e.key == key) {
+                        out.push(Entry { key, label: unquote(&key_text), raw });
+                    }
                 }
                 Some(_) => {
                     let save = self.i;
@@ -177,7 +187,9 @@ impl<'a> P<'a> {
                         Some(id) => out.push(Entry { key: format!("[\"{id}\"]"), label: id, raw }),
                         None => {
                             idx += 1;
-                            out.push(Entry { key: format!("[{idx}]"), label: idx.to_string(), raw });
+                            let key = format!("[{idx}]");
+                            out.retain(|e| e.key != key);
+                            out.push(Entry { key, label: idx.to_string(), raw });
                         }
                     }
                 }
@@ -188,6 +200,18 @@ impl<'a> P<'a> {
             }
         }
     }
+}
+
+/// 'abc' -> "abc" (when that needs no re-escaping), so keys match the way WoW writes them.
+fn normalize_key(k: &str) -> String {
+    let b = k.as_bytes();
+    if b.len() >= 2 && b[0] == b'\'' && b[b.len() - 1] == b'\'' {
+        let inner = &k[1..k.len() - 1];
+        if !inner.contains('\\') && !inner.contains('"') {
+            return format!("\"{inner}\"");
+        }
+    }
+    k.to_string()
 }
 
 fn unquote(k: &str) -> String {
@@ -227,6 +251,9 @@ pub enum VarSel {
     Full,
     /// Replace/add only these top-level keys (normalized, e.g. ["profile"])
     Keys(HashSet<String>),
+    /// Merge mode for a fully selected variable: replace/add all of the source's
+    /// top-level keys but keep keys that only the target has (non-tables: replace).
+    AllKeys,
 }
 
 fn merge_table(src: &Var, tgt: Option<&Var>, keys: &HashSet<String>, nl: &str) -> String {
@@ -260,6 +287,13 @@ pub fn merge(src: &SvFile, tgt: &SvFile, sel: &HashMap<String, VarSel>) -> Strin
         match sel.get(name)? {
             VarSel::Full => Some(sv.raw.clone()),
             VarSel::Keys(k) => Some(merge_table(sv, tv, k, nl)),
+            VarSel::AllKeys => match &sv.entries {
+                Some(entries) => {
+                    let all = entries.iter().map(|e| e.key.clone()).collect();
+                    Some(merge_table(sv, tv, &all, nl))
+                }
+                None => Some(sv.raw.clone()),
+            },
         }
     };
     for tv in &tgt.vars {
@@ -307,6 +341,26 @@ mod tests {
         assert!(!db.iter().any(|e| e.label == "pos"), "unselected key not copied");
         assert_eq!(m.var("Other").unwrap().raw, "7", "unselected var untouched");
         assert_eq!(m.var("Flag").unwrap().raw, "true", "new var appended");
+    }
+
+    #[rstest::rstest]
+    #[case::neg_exponent("X = -1e-05\n", "-1e-05")]
+    #[case::inf("X = inf\n", "inf")]
+    #[case::windows_nan("X = -nan(ind)\n", "-nan(ind)")]
+    #[case::windows_inf("X = 1.#INF\n", "1.#INF")]
+    #[case::long_comment("--[==[ a ]] b ]==]\nX = 1\n", "1")]
+    #[case::bom("\u{feff}X = true\n", "true")]
+    fn parses_scalars(#[case] src: &str, #[case] raw: &str) {
+        assert_eq!(parse(src).unwrap().var("X").unwrap().raw, raw);
+    }
+
+    #[test]
+    fn normalizes_keys_and_duplicates() {
+        let f = parse("T = {\n['a'] = 1,\n[1] = 3,\n\"pos\", -- [1]\n}\n").unwrap();
+        let e = f.var("T").unwrap().entries.clone().unwrap();
+        assert_eq!(e.len(), 2);
+        assert!(e.iter().any(|e| e.key == "[\"a\"]"));
+        assert!(e.iter().any(|e| e.key == "[1]" && e.raw == "\"pos\""), "positional wins");
     }
 
     #[test]

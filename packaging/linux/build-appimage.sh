@@ -5,7 +5,8 @@
 #   Without arguments it first runs "cargo build --release" and packages
 #   target/release/wow-character-config-copy -> target/wow-character-config-copy-x86_64.AppImage.
 #   With a binary path (as in CI) that binary is packaged as it is.
-# appimagetool is downloaded to target/ on first use (or set APPIMAGETOOL=/path/to/appimagetool).
+# appimagetool (pinned version, checksum verified) is downloaded to target/ on first use,
+# or set APPIMAGETOOL=/path/to/appimagetool.
 set -euo pipefail
 
 APP=wow-character-config-copy
@@ -20,13 +21,19 @@ else
   BIN="$ROOT/target/release/$APP"
 fi
 OUT="${2:-$ROOT/target/$APP-$ARCH.AppImage}"
-TOOL="${APPIMAGETOOL:-$ROOT/target/appimagetool-$ARCH.AppImage}"
+APPIMAGETOOL_VERSION=1.9.1
+APPIMAGETOOL_SHA256=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0 # x86_64
+TOOL="${APPIMAGETOOL:-$ROOT/target/appimagetool-$APPIMAGETOOL_VERSION-$ARCH.AppImage}"
 
 if [ ! -x "$TOOL" ]; then
   echo "Downloading appimagetool …"
   mkdir -p "$(dirname "$TOOL")"
-  curl -fsSL -o "$TOOL" "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$ARCH.AppImage"
-  chmod +x "$TOOL"
+  curl -fsSL -o "$TOOL.part" "https://github.com/AppImage/appimagetool/releases/download/$APPIMAGETOOL_VERSION/appimagetool-$ARCH.AppImage"
+  if [ "$ARCH" = "x86_64" ]; then
+    echo "$APPIMAGETOOL_SHA256  $TOOL.part" | sha256sum -c - || { rm -f "$TOOL.part"; echo "appimagetool checksum mismatch" >&2; exit 1; }
+  fi
+  chmod +x "$TOOL.part"
+  mv "$TOOL.part" "$TOOL"
 fi
 
 WORK="$(mktemp -d)"

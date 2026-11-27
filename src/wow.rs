@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Character {
     pub realm: String,
+    /// Name shown in the UI (includes the realm if the name is ambiguous)
+    pub label: String,
     /// Folder name, e.g. "Firstname-Lastname"
     pub folder: String,
     pub path: PathBuf,
@@ -29,10 +31,18 @@ impl Character {
 
     /// Display name: the folder separates first and last name with "-"
     /// ("Firstname-Lastname" -> "Firstname Lastname").
+    pub fn new(realm: impl Into<String>, folder: impl Into<String>, path: PathBuf) -> Self {
+        let folder = folder.into();
+        Character { realm: realm.into(), label: folder.replace('-', " "), folder, path }
+    }
+
     pub fn display(&self) -> String {
-        self.folder.replace('-', " ")
+        self.label.clone()
     }
 }
+
+// i18n::Texts::cats has one (label, tooltip) entry per category.
+const _: () = assert!(CATEGORIES.len() == 9, "update i18n::Texts::cats when changing CATEGORIES");
 
 /// A group of per-character files. Labels/tooltips live in i18n::Texts::cats (same order).
 pub struct Category {
@@ -103,11 +113,18 @@ pub fn find_characters(account_dir: &Path) -> Vec<Character> {
         for ch in chars.flatten() {
             let cp = ch.path();
             if cp.is_dir() && looks_like_char_dir(&cp) {
-                out.push(Character { realm: rname.clone(), folder: ch.file_name().to_string_lossy().to_string(), path: cp });
+                out.push(Character::new(rname.clone(), ch.file_name().to_string_lossy().to_string(), cp));
             }
         }
     }
     out.sort_by(|a, b| a.display().to_lowercase().cmp(&b.display().to_lowercase()));
+    // Same name on several realms: add the realm so the entries can be told apart.
+    let names: Vec<String> = out.iter().map(|c| c.label.clone()).collect();
+    for c in &mut out {
+        if names.iter().filter(|n| **n == c.label).count() > 1 {
+            c.label = format!("{} ({})", c.label, c.realm);
+        }
+    }
     out
 }
 
@@ -139,6 +156,41 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Creates a new, unique backup folder <root>/<stamp> (or <stamp>_2, _3, … if it exists),
+/// so a backup never overwrites an older one.
+pub fn new_backup_dir(root: &Path, stamp: &str) -> std::io::Result<PathBuf> {
+    fs::create_dir_all(root)?;
+    for n in 1.. {
+        let dir = if n == 1 { root.join(stamp) } else { root.join(format!("{stamp}_{n}")) };
+        match fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
+
+/// Writes a file via a temporary file + rename, so a failure never leaves a half-written file.
+/// Read-only targets are refused (some players lock files on purpose).
+pub fn write_atomic(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    if let Ok(meta) = fs::metadata(path) {
+        if meta.permissions().readonly() {
+            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, format!("{} is read-only", path.display())));
+        }
+    }
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{name}.wcc-tmp"));
+    let res = fs::write(&tmp, content).and_then(|_| fs::rename(&tmp, path));
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    res
+}
+
 /// Backs up the whole target folder to <backup_dir>/<Realm>/<Char>.
 pub fn backup_character(target: &Character, backup_dir: &Path) -> std::io::Result<PathBuf> {
     let dst = backup_dir.join(&target.realm).join(&target.folder);
@@ -166,7 +218,8 @@ pub fn wow_running() -> bool {
 }
 
 /// Checks the file name (last path component, "/" or "\" separated) of a process:
-///   Windows / Wine: Wow.exe, WowClassic.exe, WowT.exe, …
+///   Windows / Wine: Wow.exe, WowT.exe, WowB.exe, WowClassic.exe, WowClassicT.exe, …
+///   (but not tools like WowUp.exe)
 ///   macOS:          "World of Warcraft", "World of Warcraft Classic", …
 /// Launchers, Battle.net and the crash reporter are ignored.
 pub fn is_wow_executable(path: &str) -> bool {
@@ -174,7 +227,14 @@ pub fn is_wow_executable(path: &str) -> bool {
     if base.contains("launcher") || base.contains("error") || base.contains("battle.net") {
         return false;
     }
-    let windows = base.starts_with("wow") && base.ends_with(".exe");
+    let windows = base
+        .strip_suffix(".exe")
+        .and_then(|s| s.strip_prefix("wow"))
+        .map(|rest| {
+            let rest = rest.strip_prefix("classic").unwrap_or(rest);
+            rest.len() <= 1 && rest.chars().all(|c| c.is_ascii_alphabetic())
+        })
+        .unwrap_or(false);
     let mac = base == "world of warcraft" || (base.starts_with("world of warcraft ") && !base.ends_with(".app"));
     windows || mac
 }
@@ -234,6 +294,10 @@ mod tests {
     #[case::crash_reporter("BlizzardError.exe", false)]
     #[case::wine_loader("/usr/bin/wine64-preloader", false)]
     #[case::other("firefox", false)]
+    #[case::ptr("WowT.exe", true)]
+    #[case::classic_ptr("WowClassicT.exe", true)]
+    #[case::wowup("WowUp.exe", false)]
+    #[case::wowup_cf("C:\\Users\\x\\AppData\\Local\\Programs\\WowUp-CF\\WowUp-CF.exe", false)]
     fn detects_wow_processes(#[case] path: &str, #[case] expected: bool) {
         assert_eq!(is_wow_executable(path), expected);
     }
@@ -264,6 +328,25 @@ mod tests {
 
         let bk = backup_character(dst, &root.join("bk")).unwrap();
         assert_eq!(fs::read_to_string(bk.join("AddOns.txt")).unwrap(), "y: enabled");
+
+        // backups never reuse a folder
+        let b1 = new_backup_dir(&root.join("bks"), "stamp").unwrap();
+        let b2 = new_backup_dir(&root.join("bks"), "stamp").unwrap();
+        assert_ne!(b1, b2);
+
+        // atomic write replaces content, refuses read-only files
+        let f = root.join("w.txt");
+        write_atomic(&f, b"one").unwrap();
+        write_atomic(&f, b"two").unwrap();
+        assert_eq!(fs::read_to_string(&f).unwrap(), "two");
+        let mut perm = fs::metadata(&f).unwrap().permissions();
+        perm.set_readonly(true);
+        fs::set_permissions(&f, perm.clone()).unwrap();
+        assert!(write_atomic(&f, b"three").is_err());
+        assert_eq!(fs::read_to_string(&f).unwrap(), "two");
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(false);
+        fs::set_permissions(&f, perm).unwrap();
         fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -16,7 +16,13 @@ mkdir -p "$HOME/Applications" "$DATA/applications" "$DATA/icons/hicolor/scalable
 install -m755 "$SRC" "$DEST"
 install -m644 "$HERE/$APP.svg" "$DATA/icons/hicolor/scalable/apps/$APP.svg"
 install -m644 "$HERE/$APP.png" "$DATA/icons/hicolor/256x256/apps/$APP.png"
-sed "s|^Exec=.*|Exec=\"$DEST\"|" "$HERE/$APP.desktop" > "$DATA/applications/$APP.desktop"
+# Rewrite the Exec line (no sed: the path may contain characters special to sed)
+while IFS= read -r line || [ -n "$line" ]; do
+  case "$line" in
+    Exec=*) printf 'Exec="%s"\n' "$DEST" ;;
+    *) printf '%s\n' "$line" ;;
+  esac
+done < "$HERE/$APP.desktop" > "$DATA/applications/$APP.desktop"
 
 # Refresh menus (whatever is available)
 update-desktop-database "$DATA/applications" 2>/dev/null || true
