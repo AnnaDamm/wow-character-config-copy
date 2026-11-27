@@ -50,11 +50,15 @@ struct MainState {
     log: Vec<String>,
     wow_running: bool,
     last_check: Instant,
-    /// Some = the "what to copy" step is open
+    /// Selection tree + profiles for the current source character
     choose: Option<ChooseState>,
+    /// true = the advanced settings (selection tree) are shown
+    advanced: bool,
 }
 
 struct ChooseState {
+    /// Character::key() of the source the tree was built from
+    source_key: String,
     tree: Vec<Node>,
     leaves: Leaves,
     store: ProfileStore,
@@ -63,6 +67,8 @@ struct ChooseState {
     confirm: bool,
     /// false = merge into target, true = replace affected files
     replace: bool,
+    /// WoW is running and the user confirmed that no target character is logged in
+    wow_ack: bool,
 }
 
 impl ChooseState {
@@ -70,7 +76,7 @@ impl ChooseState {
         let tree = sel::build_tree(source);
         let store = ProfileStore::load();
         let leaves = sel::resolve(&tree, &store.active_profile());
-        ChooseState { tree, leaves, store, new_name: String::new(), filter: String::new(), confirm: false, replace: false }
+        ChooseState { source_key: source.key(), tree, leaves, store, new_name: String::new(), filter: String::new(), confirm: false, replace: false, wow_ack: false }
     }
 
     fn switch_profile(&mut self, name: String) {
@@ -405,6 +411,7 @@ impl MainState {
             wow_running: wow::wow_running(),
             last_check: Instant::now(),
             choose: None,
+            advanced: false,
         };
         s.reload();
         s
@@ -416,6 +423,7 @@ impl MainState {
         self.source_idx = self.chars.iter().position(|c| Some(c.key()) == wanted).unwrap_or(0);
         self.targets = vec![false; self.chars.len()];
         self.choose = None;
+        self.advanced = false;
     }
 
     fn selected_targets(&self) -> Vec<usize> {
@@ -424,11 +432,13 @@ impl MainState {
 
     fn run_copy(&mut self) {
         let tx = t();
-        if wow::wow_running() {
+        let Some(ch) = &self.choose else { return };
+        // WoW only writes the logged-in character's files, so copying to other characters
+        // is fine – but only after the user confirmed that no target is logged in.
+        if wow::wow_running() && !ch.wow_ack {
             self.log.push(tx.log_wow_running.into());
             return;
         }
-        let Some(ch) = &self.choose else { return };
         let source = self.chars[self.source_idx].clone();
         let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S").to_string();
         let bdir = match wow::new_backup_dir(&backup_root(), &stamp) {
@@ -512,15 +522,38 @@ impl MainState {
             ui.label(tx.no_chars_main);
             return open_setup;
         }
-        if self.choose.is_some() {
-            self.choose_ui(ui);
+        if self.advanced {
+            self.advanced_ui(ui);
         } else {
             self.pick_ui(ui);
         }
         open_setup
     }
 
-    /// Step 1: source and target characters.
+    /// Makes sure the selection tree belongs to the current source character.
+    fn ensure_choose(&mut self) {
+        let Some(source) = self.chars.get(self.source_idx) else { return };
+        if self.choose.as_ref().map(|c| c.source_key != source.key()).unwrap_or(true) {
+            self.choose = Some(ChooseState::new(source));
+        }
+    }
+
+    /// Profile selection shared by both views. Returns true if the profile changed.
+    fn profile_combo(ui: &mut egui::Ui, ch: &mut ChooseState) {
+        let mut switch_to = None;
+        egui::ComboBox::from_id_salt("profile").selected_text(&ch.store.active).show_ui(ui, |ui| {
+            for name in ch.store.profiles.keys() {
+                if ui.selectable_label(*name == ch.store.active, name).clicked() {
+                    switch_to = Some(name.clone());
+                }
+            }
+        });
+        if let Some(n) = switch_to {
+            ch.switch_profile(n);
+        }
+    }
+
+    /// Main view: source, targets, profile and the copy button.
     fn pick_ui(&mut self, ui: &mut egui::Ui) {
         let tx = t();
         let prev = self.source_idx;
@@ -536,6 +569,7 @@ impl MainState {
             self.cfg.source_char = Some(self.chars[self.source_idx].key());
             let _ = self.cfg.save();
         }
+        self.ensure_choose();
         ui.add_space(6.0);
 
         ui.strong(tx.targets);
@@ -547,7 +581,7 @@ impl MainState {
                 self.targets.iter_mut().for_each(|t| *t = false);
             }
         });
-        let h = ui.available_height() - 140.0;
+        let h = ui.available_height() - 230.0;
         egui::ScrollArea::vertical().id_salt("targets").max_height(h.max(80.0)).show(ui, |ui| {
             for (i, c) in self.chars.iter().enumerate() {
                 if i == self.source_idx {
@@ -557,23 +591,74 @@ impl MainState {
             }
         });
         ui.separator();
-        let n = self.selected_targets().len();
-        ui.label(f(tx.targets_summary, &[("targets", &n)]));
-        if ui.add_enabled(n > 0, egui::Button::new(tx.next_btn)).clicked() {
-            self.choose = Some(ChooseState::new(&self.chars[self.source_idx]));
-        }
-        self.log_ui(ui);
-    }
 
-    /// Step 2: the "what to copy" tree with profiles.
-    fn choose_ui(&mut self, ui: &mut egui::Ui) {
-        let tx = t();
         let targets = self.selected_targets();
         let target_names: Vec<String> = targets.iter().map(|&i| self.chars[i].display()).collect();
         let source_name = self.chars[self.source_idx].display();
         let wow_running = self.wow_running;
-        let mut go_back = false;
         let mut do_copy = false;
+        let Some(ch) = self.choose.as_mut() else { return };
+
+        // What gets copied: the selected profile ("default" unless changed).
+        ui.horizontal(|ui| {
+            ui.label(tx.profile);
+            Self::profile_combo(ui, ch);
+            if ui.button(tx.advanced_btn).clicked() {
+                self.advanced = true;
+            }
+        });
+        let (selected, total) = sel::count(&ch.tree, &ch.leaves);
+        ui.label(f(tx.selection_summary, &[("selected", &selected), ("total", &total), ("profile", &ch.store.active)]));
+        ui.small(tx.backup_note);
+        ui.add_space(4.0);
+
+        if !ch.confirm {
+            ui.horizontal(|ui| {
+                let can = !targets.is_empty() && selected > 0;
+                if ui.add_enabled(can, egui::Button::new(tx.copy_now)).clicked() {
+                    ch.confirm = true;
+                    ch.wow_ack = false;
+                }
+                // Say why the button is disabled.
+                if wow_running {
+                    ui.colored_label(egui::Color32::from_rgb(255, 170, 60), tx.wow_running_short);
+                } else if targets.is_empty() {
+                    ui.weak(tx.no_targets_hint);
+                }
+            });
+        } else {
+            let msg = f(tx.confirm, &[("source", &source_name), ("targets", &target_names.join(", "))]);
+            ui.colored_label(egui::Color32::from_rgb(255, 210, 80), msg);
+            ui.label(tx.mode_label);
+            ui.radio_value(&mut ch.replace, false, tx.mode_merge);
+            ui.radio_value(&mut ch.replace, true, tx.mode_replace);
+            if wow_running {
+                ui.add_space(4.0);
+                ui.colored_label(egui::Color32::from_rgb(255, 170, 60), tx.wow_running_confirm);
+                ui.checkbox(&mut ch.wow_ack, tx.wow_ack);
+            }
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!wow_running || ch.wow_ack, egui::Button::new(tx.yes_copy)).clicked() {
+                    ch.confirm = false;
+                    do_copy = true;
+                }
+                if ui.button(tx.cancel).clicked() {
+                    ch.confirm = false;
+                }
+            });
+        }
+        if do_copy {
+            self.run_copy();
+        }
+        self.log_ui(ui);
+    }
+
+    /// Advanced settings: the "what to copy" tree and profile management.
+    fn advanced_ui(&mut self, ui: &mut egui::Ui) {
+        let tx = t();
+        self.ensure_choose();
+        let source_name = self.chars[self.source_idx].display();
+        let mut go_back = false;
         let Some(ch) = self.choose.as_mut() else { return };
 
         ui.horizontal(|ui| {
@@ -582,24 +667,17 @@ impl MainState {
             }
             ui.heading(tx.choose_title);
         });
-        ui.label(format!("{source_name} → {}", target_names.join(", ")));
+        ui.label(format!("{} {source_name}", tx.source));
         ui.add_space(4.0);
 
         // Profiles
-        let mut switch_to = None;
         ui.horizontal(|ui| {
             ui.label(tx.profile);
-            egui::ComboBox::from_id_salt("profile").selected_text(&ch.store.active).show_ui(ui, |ui| {
-                for name in ch.store.profiles.keys() {
-                    if ui.selectable_label(*name == ch.store.active, name).clicked() {
-                        switch_to = Some(name.clone());
-                    }
-                }
-            });
+            Self::profile_combo(ui, ch);
             if ch.store.active != DEFAULT_PROFILE && ui.button(tx.delete_profile).clicked() {
                 let active = ch.store.active.clone();
                 ch.store.profiles.remove(&active);
-                switch_to = Some(DEFAULT_PROFILE.to_string());
+                ch.switch_profile(DEFAULT_PROFILE.to_string());
             }
             ui.separator();
             ui.add(egui::TextEdit::singleline(&mut ch.new_name).hint_text(tx.profile_name_hint).desired_width(140.0));
@@ -614,9 +692,6 @@ impl MainState {
                 ch.autosave();
             }
         });
-        if let Some(n) = switch_to {
-            ch.switch_profile(n);
-        }
         ui.small(tx.profile_autosave);
         ui.add_space(4.0);
 
@@ -634,7 +709,7 @@ impl MainState {
         });
 
         let filter = ch.filter.trim().to_lowercase();
-        let h = ui.available_height() - 150.0;
+        let h = ui.available_height() - 60.0;
         egui::ScrollArea::vertical().id_salt("tree").max_height(h.max(120.0)).auto_shrink([false, true]).show(ui, |ui| {
             for n in &ch.tree {
                 changed |= render_node(ui, n, &mut ch.leaves, &filter, false);
@@ -646,34 +721,14 @@ impl MainState {
 
         ui.separator();
         let (selected, total) = sel::count(&ch.tree, &ch.leaves);
-        ui.label(f(tx.selected_count, &[("selected", &selected), ("total", &total)]));
-        ui.small(tx.backup_note);
-        if !ch.confirm {
-            if ui.add_enabled(selected > 0 && !wow_running, egui::Button::new(tx.copy_now)).clicked() {
-                ch.confirm = true;
+        ui.horizontal(|ui| {
+            ui.label(f(tx.selected_count, &[("selected", &selected), ("total", &total)]));
+            if ui.button(tx.back).clicked() {
+                go_back = true;
             }
-        } else {
-            let msg = f(tx.confirm, &[("source", &source_name), ("targets", &target_names.join(", "))]);
-            ui.colored_label(egui::Color32::from_rgb(255, 210, 80), msg);
-            ui.label(tx.mode_label);
-            ui.radio_value(&mut ch.replace, false, tx.mode_merge);
-            ui.radio_value(&mut ch.replace, true, tx.mode_replace);
-            ui.horizontal(|ui| {
-                if ui.button(tx.yes_copy).clicked() {
-                    ch.confirm = false;
-                    do_copy = true;
-                }
-                if ui.button(tx.cancel).clicked() {
-                    ch.confirm = false;
-                }
-            });
-        }
-        if do_copy {
-            self.run_copy();
-        }
-        self.log_ui(ui);
+        });
         if go_back {
-            self.choose = None;
+            self.advanced = false;
         }
     }
 }

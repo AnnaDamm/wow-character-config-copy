@@ -86,9 +86,11 @@ Before copying, the complete target folder is backed up to the user data directo
 
 ## Important
 
-- **Close WoW before copying.** The game keeps all settings in memory and writes them back on
-  logout/exit, which would overwrite the copied files. The tool detects a running WoW
-  (Windows, macOS and Linux incl. Wine/Proton) and blocks copying.
+- **WoW running?** WoW keeps the settings in memory and writes the files of the *logged-in*
+  character (and account-wide data) on logout or /reload. Copying to other characters is therefore fine
+  while you are logged in on your main – type /reload first so the main's latest settings are on disk,
+  and log in to the targets only after copying. The tool detects a running WoW (Windows, macOS, Linux
+  incl. Wine/Proton) and asks you to confirm that no target character is logged in.
 - **AddOns with progress data:** some AddOns store not only settings but also progress per character
   (e.g. quest trackers). Deselect those files in the right column.
 - Characters only show up after you have logged in with them at least once.
