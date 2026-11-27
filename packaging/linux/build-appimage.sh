@@ -2,7 +2,9 @@
 # Builds an AppImage from a compiled release binary.
 #
 # Usage: packaging/linux/build-appimage.sh [binary] [output.AppImage]
-#   defaults: target/release/wow-character-config-copy -> target/wow-character-config-copy-x86_64.AppImage
+#   Without arguments it first runs "cargo build --release" and packages
+#   target/release/wow-character-config-copy -> target/wow-character-config-copy-x86_64.AppImage.
+#   With a binary path (as in CI) that binary is packaged as it is.
 # appimagetool is downloaded to target/ on first use (or set APPIMAGETOOL=/path/to/appimagetool).
 set -euo pipefail
 
@@ -10,7 +12,13 @@ APP=wow-character-config-copy
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 ARCH="${ARCH:-x86_64}"
-BIN="${1:-$ROOT/target/release/$APP}"
+if [ $# -ge 1 ]; then
+  BIN="$1"
+else
+  echo "Building release binary …"
+  (cd "$ROOT" && "${CARGO:-cargo}" build --release)
+  BIN="$ROOT/target/release/$APP"
+fi
 OUT="${2:-$ROOT/target/$APP-$ARCH.AppImage}"
 TOOL="${APPIMAGETOOL:-$ROOT/target/appimagetool-$ARCH.AppImage}"
 

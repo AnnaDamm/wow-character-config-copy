@@ -40,7 +40,7 @@ Requires [Rust](https://rustup.rs) (stable).
     ./target/release/wow-character-config-copy --check   # diagnostics: verify all AddOn files can be parsed
 
     # Linux: build an AppImage and install it with a start menu entry
-    packaging/linux/build-appimage.sh      # -> target/wow-character-config-copy-x86_64.AppImage
+    packaging/linux/build-appimage.sh      # builds + packs -> target/wow-character-config-copy-x86_64.AppImage
     packaging/linux/install-local.sh       # -> ~/Applications + start menu entry
 
 ## Setup
