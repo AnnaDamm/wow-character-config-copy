@@ -10,6 +10,6 @@ Comment[fr]=Copier les paramètres de personnage World of Warcraft du principal 
 Exec=wow-character-config-copy
 Icon=wow-character-config-copy
 Terminal=false
-Categories=Game;Utility;
+Categories=Game;
 Keywords=wow;warcraft;addons;settings;copy;
 StartupWMClass=wow-character-config-copy
